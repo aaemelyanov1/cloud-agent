@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Runtime-артефакты агента
+logs/
+
+# Локальные инструкции агента (не публикуем)
+AGENTS.md
