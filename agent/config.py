@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     incident_window_min_s: int = 300
     # сколько секунд копить алерты после первого firing, прежде чем запускать пайплайн
     incident_collect_s: float = 60.0
+    # если алерты всё ещё firing спустя это время после вердикта — расследуем заново
+    # (новый инцидент может скрываться под непрерывно firing-алертом старого)
+    reinvestigate_cooldown_s: float = 300.0
 
     # Логи
     log_dir: str = "logs"

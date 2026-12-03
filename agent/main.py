@@ -33,6 +33,7 @@ class IncidentLoop:
         self.seen: set[str] = set()
         self.pending: list[dict] = []
         self.pending_since: float | None = None
+        self.last_verdict_at: float | None = None
         self.transcript_path = Path(self.settings.log_dir) / "incidents.jsonl"
 
     def mark_baseline(self) -> None:
@@ -43,8 +44,11 @@ class IncidentLoop:
 
     def poll_once(self) -> None:
         alerts = self.sink.get_alerts(self.settings.alerts_page_limit)
+        firing_now: dict[str, dict] = {}
         for alert in alerts:
             key = alert_key(alert)
+            if alert.get("status") == "firing":
+                firing_now[key] = alert
             if key in self.seen:
                 continue
             self.seen.add(key)
@@ -59,10 +63,25 @@ class IncidentLoop:
         if (self.pending and self.pending_since is not None
                 and time.time() - self.pending_since >= self.settings.incident_collect_s):
             self.run_pipeline()
+            return
+
+        # Алерты всё ещё firing спустя cooldown после вердикта — под непрерывно
+        # горящим алертом мог начаться новый инцидент: расследуем заново.
+        if (not self.pending and firing_now
+                and self.last_verdict_at is not None
+                and time.time() - self.last_verdict_at
+                >= self.settings.reinvestigate_cooldown_s):
+            names = [(a.get("labels") or {}).get("alertname")
+                     for a in firing_now.values()]
+            logger.info("cooldown истёк, всё ещё firing: %s — повторное расследование",
+                        names)
+            self.pending = list(firing_now.values())
+            self.run_pipeline()
 
     def run_pipeline(self) -> None:
         alerts, self.pending = self.pending, []
         self.pending_since = None
+        self.last_verdict_at = time.time()  # и при сбое — чтобы не было шторма ретраев
         incident_id = uuid.uuid4().hex[:8]
         started = time.time()
         logger.info("инцидент %s: запуск графа по %d алертам", incident_id, len(alerts))
@@ -104,6 +123,7 @@ class IncidentLoop:
                     self.settings.sink_url, self.settings.poll_interval_s,
                     self.settings.incident_collect_s, self.settings.rag_enabled)
         self.mark_baseline()
+        self.last_verdict_at = time.time()  # старт — точка отсчёта cooldown
         while True:
             try:
                 self.poll_once()
