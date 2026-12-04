@@ -90,3 +90,21 @@ RAG_ENABLED=true python -m agent.main            # агент с RAG
 
 Корпус (`rag/corpus/`) фиксируется git-тегом до серии прогонов; после
 изменения корпуса индексацию нужно повторить.
+
+### Серия прогонов и оценка
+
+```bash
+# серия одной клетки (стенд поднят; агент поднимается оркестратором сам)
+python scripts/run_series.py --cell E1 --rag off --repeats 3 --reset
+python scripts/run_series.py --cell E2 --rag on  --repeats 3 --reset
+
+# метрики по артефактам серии
+python scripts/evaluate.py --from-run runs/E1_<timestamp> --export-judge judge.jsonl
+```
+
+Оркестратор гоняет 8 сценариев × repeats с паузами между инцидентами,
+пишет манифест (клетка, модель, коммит, тег корпуса) и копирует артефакты
+в `runs/<id>/`. `evaluate.py` джойнит ground truth с вердиктами по времени
+и считает routing accuracy, time-to-verdict, evidence validity, калибровку
+confidence, completeness и процессные метрики; `--export-judge` выгружает
+пары «ожидалось/получено» для LLM-судьи (root cause score 0/1/2).
