@@ -27,7 +27,11 @@ def _make_rag_node(settings: Settings):
         if not settings.rag_enabled:
             return {"rag_context": ""}
         query = state.get("passport", "")
-        chunks = retriever.search(query, settings.rag_top_k)
+        try:
+            chunks = retriever.search(query, settings.rag_top_k)
+        except Exception as exc:  # RAG — усиление, а не точка отказа пайплайна
+            logger.warning("rag_retriever: поиск недоступен: %s", exc)
+            return {"rag_context": "", "errors": [f"rag_retriever: {exc}"]}
         return {"rag_context": "\n\n".join(chunks)}
 
     return rag_retriever
