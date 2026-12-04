@@ -128,8 +128,11 @@ def main() -> int:
         "started_at": utc_now(),
     }
 
-    # агент — подпроцесс с нужным RAG_ENABLED
-    env = dict(os.environ, RAG_ENABLED="true" if args.rag == "on" else "false")
+    # агент — подпроцесс с нужным RAG_ENABLED; cooldown перерасследования
+    # увеличен, чтобы не срабатывать внутри штатного цикла «сценарий+пауза»
+    env = dict(os.environ,
+               RAG_ENABLED="true" if args.rag == "on" else "false",
+               REINVESTIGATE_COOLDOWN_S=os.environ.get("REINVESTIGATE_COOLDOWN_S", "600"))
     agent_log = open(run_dir / "agent.log", "w", encoding="utf-8")
     agent = subprocess.Popen([sys.executable, "-m", "agent.main"], cwd=REPO,
                              env=env, stdout=agent_log, stderr=subprocess.STDOUT)
