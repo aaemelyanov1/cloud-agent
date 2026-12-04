@@ -25,8 +25,9 @@
 - Каждый LLM-вызов логируется в `logs/llm_calls.jsonl` (роль, модель, токены,
   латентность) — метрики стоимости и воспроизводимость.
 - Транскрипты разборов инцидентов — в `logs/incidents.jsonl`.
-- RAG заложен интерфейсом ретривера и флагом `RAG_ENABLED` (по умолчанию
-  выключен — конфигурация E1).
+- RAG переключается флагом `RAG_ENABLED`: ретривер ищет по корпусу знаний
+  (топология, каталог алертов, runbooks, синтетические постмортемы) в Qdrant,
+  embeddings — через тот же OpenAI-compatible провайдер.
 
 ## Требования
 
@@ -60,16 +61,32 @@ agent/
   clients/          # HTTP-клиенты стенда: sink, Prometheus, Loki
   state.py          # состояние графа
   prompts.py        # системные промпты ролей
-  rag.py            # интерфейс ретривера (+ заглушка для E1)
+  rag.py            # ретривер: Qdrant (RAG on) / Null (RAG off)
   nodes/            # intake, telemetry, specialists, coordinator, routing
   graph.py          # сборка LangGraph
   main.py           # цикл поллинга и менеджер инцидентов
+rag/
+  corpus/           # корпус знаний (runbooks, постмортемы, топология, каталог алертов)
+  index_corpus.py   # чанкинг → embeddings → Qdrant
+docker-compose.rag.yml  # Qdrant
 scripts/
   check_env.py      # проверка доступности LLM и стенда
 ```
 
 ## Эксперименты
 
-Матрица: E1 — код без RAG, E2 — код + RAG. Оценка — джойном
+Матрица: {RAG off / RAG on} × {малая / большая модель}. Оценка — джойном
 `ground_truth.jsonl` × `agent_decisions.jsonl` стенда: routing accuracy,
 root cause score, time-to-verdict, evidence validity, калибровка confidence.
+
+### Включение RAG
+
+```bash
+docker compose -f docker-compose.rag.yml up -d   # Qdrant
+ollama pull nomic-embed-text                     # embed-модель (один раз)
+python rag/index_corpus.py                       # индексация корпуса
+RAG_ENABLED=true python -m agent.main            # агент с RAG
+```
+
+Корпус (`rag/corpus/`) фиксируется git-тегом до серии прогонов; после
+изменения корпуса индексацию нужно повторить.
