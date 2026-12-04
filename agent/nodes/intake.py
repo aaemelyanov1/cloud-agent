@@ -31,6 +31,7 @@ def intake(state: IncidentState) -> dict:
     window = {
         "start": (min(starts) if starts else now) - PRE_WINDOW_S,
         "end": now,
+        "first_alert": min(starts) if starts else now,
     }
 
     lines = [f"Окно инцидента: {time.strftime('%H:%M:%S', time.gmtime(window['start']))}"

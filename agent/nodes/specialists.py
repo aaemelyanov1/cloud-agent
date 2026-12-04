@@ -20,9 +20,11 @@ SPECIALISTS = ["database", "network", "compute"]
 
 def build_evidence_pack(state: IncidentState) -> str:
     """Единый срез данных инцидента для специалиста и координатора."""
-    parts = [f"## Паспорт инцидента (алерты)\n{state.get('passport', '—')}",
-             f"## Метрики (Prometheus)\n{state.get('context_findings', '—')}",
-             f"## Логи (Loki)\n{state.get('log_findings', '—')}"]
+    parts = [f"## Паспорт инцидента (алерты)\n{state.get('passport', '—')}"]
+    if state.get("context_table"):  # сырые числа — сверка выжимки с фактами
+        parts.append(f"## Метрики (Prometheus, сырые данные)\n{state['context_table']}")
+    parts.append(f"## Интерпретация метрик\n{state.get('context_findings', '—')}")
+    parts.append(f"## Логи (Loki)\n{state.get('log_findings', '—')}")
     if state.get("rag_context"):
         parts.append(f"## Релевантные runbooks (RAG)\n{state['rag_context']}")
     return "\n\n".join(parts)

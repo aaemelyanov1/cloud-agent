@@ -15,19 +15,25 @@ logger = logging.getLogger(__name__)
 MAX_LOG_LINES = 40
 MAX_LINE_LEN = 300
 
-# (название, PromQL) — срез метрик, покрывающий все четыре команды
+# (название, PromQL, порог, направление, норма текстом) — срез метрик,
+# покрывающий все четыре команды. Проверка порогов — код, а не LLM:
+# слабая модель склонна «подгонять» нормы под увиденные числа.
 METRIC_QUERIES = [
-    ("error_rate_api_5xx", 'sum(rate(http_requests_total{status=~"5.."}[2m])) / sum(rate(http_requests_total[2m]))'),
-    ("p95_checkout_s", 'histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{path="/checkout"}[2m])) by (le))'),
-    ("db_pool_usage", "max(db_pool_in_use / db_pool_size)"),
-    ("db_pool_waiting", "max(db_pool_requests_waiting)"),
-    ("pg_backends", 'sum(pg_stat_database_numbackends{datname="shop"})'),
-    ("orders_queue_length", "max(orders_queue_length)"),
-    ("worker_cpu_cores", 'max(rate(process_cpu_seconds_total{job="worker"}[1m]))'),
-    ("worker_rss_bytes", 'max(process_resident_memory_bytes{job="worker"})'),
-    ("cache_p95_s", "histogram_quantile(0.95, sum(rate(cache_operation_duration_seconds_bucket[2m])) by (le))"),
-    ("up_min_by_job", "min by (job) (up)"),
+    ("error_rate_api_5xx", 'sum(rate(http_requests_total{status=~"5.."}[2m])) / sum(rate(http_requests_total[2m]))', 0.05, "above", "норма < 0.05"),
+    ("p95_checkout_s", 'histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{path="/checkout"}[2m])) by (le))', 1.0, "above", "норма < 1с"),
+    ("db_pool_usage", "max(db_pool_in_use / db_pool_size)", 0.5, "above", "норма < 0.5"),
+    ("db_pool_waiting", "max(db_pool_requests_waiting)", 0, "above", "норма = 0"),
+    ("pg_backends", 'sum(pg_stat_database_numbackends{datname="shop"})', 40, "above", "норма < 40"),
+    ("orders_queue_length", "max(orders_queue_length)", 50, "above", "норма < 50"),
+    ("worker_cpu_cores", 'max(rate(process_cpu_seconds_total{job="worker"}[1m]))', 0.5, "above", "норма < 0.5"),
+    ("worker_rss_bytes", 'max(process_resident_memory_bytes{job="worker"})', 300_000_000, "above", "норма < 300МБ"),
+    ("cache_p95_s", "histogram_quantile(0.95, sum(rate(cache_operation_duration_seconds_bucket[2m])) by (le))", 0.2, "above", "норма < 0.2с"),
+    ("up_min_by_job", "min by (job) (up)", 1, "below", "норма = 1"),
 ]
+
+
+def _violation(value: float, threshold: float, direction: str) -> bool:
+    return value > threshold if direction == "above" else value < threshold
 
 
 def log_agent(state: IncidentState) -> dict:
@@ -74,8 +80,10 @@ def log_agent(state: IncidentState) -> dict:
 
 def context_agent(state: IncidentState) -> dict:
     window = state["window"]
+    first_alert = window.get("first_alert", window["start"])
     rows = []
-    for name, expr in METRIC_QUERIES:
+    anomalous = []
+    for name, expr, threshold, direction, norm in METRIC_QUERIES:
         try:
             series = prom_client().query_range(
                 expr, window["start"], window["end"], step="30s"
@@ -84,12 +92,33 @@ def context_agent(state: IncidentState) -> dict:
             logger.warning("context_agent: запрос %s упал: %s", name, exc)
             rows.append(f"{name}: ошибка запроса")
             continue
-        values = [float(v) for s in series for _, v in s["values"] if v != "NaN"]
-        if not values:
+        points = [(float(t), float(v)) for s in series for t, v in s["values"]
+                  if v != "NaN"]
+        if not points:
             rows.append(f"{name}: нет данных")
             continue
-        rows.append(f"{name}: пик {max(values):.4g}, в конце окна {values[-1]:.4g}")
-    table = "\n".join(rows)
+        # Алерты срабатывают на 1-3 мин позже начала поломки, поэтому честный
+        # формат — динамика: значение в начале окна, пик с меткой времени
+        # относительно первого алерта, значение в конце.
+        first_t, first_v = points[0]
+        peak_t, peak_v = max(points, key=lambda p: p[1])
+        last_v = points[-1][1]
+        offset = int(peak_t - first_alert)
+        when = (f"за {-offset}с до алерта" if offset < 0
+                else f"+{offset}с после алерта")
+        flags = []
+        if _violation(peak_v, threshold, direction):
+            flags.append(f"АНОМАЛИЯ на пике ({norm})")
+        if _violation(last_v, threshold, direction):
+            flags.append("аномалия в конце окна")
+        if flags:
+            anomalous.append(name)
+        suffix = f"  <<< {', '.join(flags)}" if flags else ""
+        rows.append(f"{name}: старт {first_v:.4g} | пик {peak_v:.4g} ({when}) | "
+                    f"конец {last_v:.4g}{suffix}")
+    header = ("Аномальные метрики (проверено кодом по порогам): "
+              + (", ".join(anomalous) if anomalous else "нет"))
+    table = header + "\n" + "\n".join(rows)
 
     result = llm_client().chat(
         role="context_agent",
