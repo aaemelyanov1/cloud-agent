@@ -66,8 +66,10 @@ def wait_sink(sink_url: str, timeout_s: float = 60) -> None:
     raise SystemExit(f"sink {sink_url} недоступен — стенд поднят?")
 
 
-def cleanup_chaos(args) -> None:
-    subprocess.run(scenario_cmd(args, cleanup=True), capture_output=True)
+def cleanup_chaos(args, stand_dir: Path) -> None:
+    subprocess.run(scenario_cmd(args, cleanup=True),
+                   cwd=None if args.stand_ssh else stand_dir,
+                   capture_output=True)
 
 
 def scenario_cmd(args, scenario: str | None = None, cleanup: bool = False) -> list[str]:
@@ -176,14 +178,19 @@ def main() -> int:
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
     results = []
+    scenario_log = open(run_dir / "scenarios.log", "w", encoding="utf-8")
     try:
         for idx, scenario in enumerate(plan, 1):
             print(f"[{idx}/{len(plan)}] {scenario}: поломка на {args.duration}с...")
             before = decisions_count(sink_url)
             started = time.time()
-            proc = subprocess.Popen(scenario_cmd(args, scenario),
-                                    stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL)
+            # cwd обязателен: docker compose exec ищет compose-файл в текущем
+            # каталоге; stderr в файл — молчаливая смерть сценария уже стоила
+            # одной серии
+            proc = subprocess.Popen(
+                scenario_cmd(args, scenario),
+                cwd=None if args.stand_ssh else stand_dir,
+                stdout=scenario_log, stderr=subprocess.STDOUT)
 
             deadline = started + args.duration + args.verdict_extra
             got_verdict = False
@@ -198,9 +205,16 @@ def main() -> int:
                     # сценарий завершился, даём вердикту ещё минуту сверх цикла
                     pass
                 time.sleep(10)
-            proc.wait()
-            cleanup_chaos(args)
+            rc = proc.wait()
+            cleanup_chaos(args, stand_dir)
             ttv = round(time.time() - started)
+            if rc != 0:
+                # fail-fast: молча ждать вердикт по несостоявшейся поломке нельзя
+                results.append({"scenario": scenario, "verdict": False,
+                                "wall_s": ttv, "rc": rc})
+                print(f"!!! сценарий {scenario} завершился с кодом {rc} — "
+                      f"серия прервана, см. {run_dir / 'scenarios.log'}")
+                break
             results.append({"scenario": scenario, "verdict": got_verdict,
                             "wall_s": ttv})
             print(f"    вердикт: {'получен' if got_verdict else 'НЕ ПОЛУЧЕН'} "
@@ -209,8 +223,9 @@ def main() -> int:
                 time.sleep(args.pause)
     except KeyboardInterrupt:
         print("прервано пользователем, собираю артефакты...")
-        cleanup_chaos(args)
+        cleanup_chaos(args, stand_dir)
     finally:
+        scenario_log.close()
         agent.terminate()
         try:
             agent.wait(timeout=10)
