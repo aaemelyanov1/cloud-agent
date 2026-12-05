@@ -108,3 +108,6 @@ python scripts/evaluate.py --from-run runs/E1_<timestamp> --export-judge judge.j
 и считает routing accuracy, time-to-verdict, evidence validity, калибровку
 confidence, completeness и процессные метрики; `--export-judge` выгружает
 пары «ожидалось/получено» для LLM-судьи (root cause score 0/1/2).
+
+Развёртывание на виртуалках, большая модель на MacBook и порядок серий —
+в [DEPLOY.md](DEPLOY.md).
