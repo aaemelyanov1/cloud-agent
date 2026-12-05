@@ -6,6 +6,8 @@
 
 Запуск (стенд должен быть поднят):
   python scripts/run_series.py --cell E1 --rag off --repeats 3
+  python scripts/run_series.py --cell E3 --rag off --repeats 3 --reset \
+      --stand-ssh user@<vm1>            # стенд на другой ВМ (ssh/scp)
   python scripts/run_series.py --cell pilot --rag off \
       --scenarios db_degradation,worker_overload --repeats 1 --reset
 
@@ -64,10 +66,25 @@ def wait_sink(sink_url: str, timeout_s: float = 60) -> None:
     raise SystemExit(f"sink {sink_url} недоступен — стенд поднят?")
 
 
-def cleanup_chaos(stand_dir: Path) -> None:
-    subprocess.run(["docker", "compose", "exec", "-T", "api",
-                    "python", "scenarios.py", "--cleanup"],
-                   cwd=stand_dir, capture_output=True)
+def cleanup_chaos(args) -> None:
+    subprocess.run(scenario_cmd(args, cleanup=True), capture_output=True)
+
+
+def scenario_cmd(args, scenario: str | None = None, cleanup: bool = False) -> list[str]:
+    """Команда запуска сценария: локально (docker compose) или через ssh."""
+    if cleanup:
+        inner = "python scenarios.py --cleanup"
+    else:
+        inner = (f"python scenarios.py --scenario {scenario} "
+                 f"--duration {args.duration}")
+    if args.stand_ssh:
+        return ["ssh", args.stand_ssh,
+                f"cd {args.stand_remote_dir} && docker compose exec -T api {inner}"]
+    return ["docker", "compose", "exec", "-T", "api", *inner.split()]
+
+
+def stand_data_path(args, name: str) -> str:
+    return f"{args.stand_remote_dir}/data/{name}"
 
 
 def main() -> int:
@@ -86,7 +103,12 @@ def main() -> int:
                         help="сколько ждать вердикт после конца сценария, с")
     parser.add_argument("--reset", action="store_true",
                         help="очистить data/*.jsonl стенда и logs/ агента перед серией")
-    parser.add_argument("--stand-dir", default=str(REPO.parent / "cloud-stand"))
+    parser.add_argument("--stand-dir", default=str(REPO.parent / "cloud-stand"),
+                        help="локальный каталог стенда (когда оркестратор и стенд на одной машине)")
+    parser.add_argument("--stand-ssh",
+                        help="user@host ВМ со стендом: сценарии через ssh, артефакты через scp")
+    parser.add_argument("--stand-remote-dir", default="~/cloud-stand",
+                        help="каталог стенда на удалённой ВМ (при --stand-ssh)")
     args = parser.parse_args()
 
     stand_dir = Path(args.stand_dir)
@@ -102,10 +124,16 @@ def main() -> int:
     run_dir.mkdir(parents=True)
 
     if args.reset:
-        for name in ("ground_truth.jsonl", "alerts.jsonl", "agent_decisions.jsonl"):
-            path = stand_dir / "data" / name
-            if path.exists():
-                path.unlink()
+        data_files = ("ground_truth.jsonl", "alerts.jsonl", "agent_decisions.jsonl")
+        if args.stand_ssh:
+            remote = " ".join(stand_data_path(args, n) for n in data_files)
+            subprocess.run(["ssh", args.stand_ssh, f"rm -f {remote}"],
+                           capture_output=True)
+        else:
+            for name in data_files:
+                path = stand_dir / "data" / name
+                if path.exists():
+                    path.unlink()
         for name in ("incidents.jsonl", "llm_calls.jsonl"):
             path = REPO / "logs" / name
             if path.exists():
@@ -122,6 +150,7 @@ def main() -> int:
         "llm_base_url": os.environ.get("LLM_BASE_URL", "http://localhost:11434/v1"),
         "git_commit": git("rev-parse", "HEAD"),
         "corpus_tag": git("describe", "--tags", "--match", "corpus-*", "--always"),
+        "stand_ssh": args.stand_ssh,
         "scenarios_plan": [],
         "duration_s": args.duration,
         "pause_s": args.pause,
@@ -152,11 +181,9 @@ def main() -> int:
             print(f"[{idx}/{len(plan)}] {scenario}: поломка на {args.duration}с...")
             before = decisions_count(sink_url)
             started = time.time()
-            proc = subprocess.Popen(
-                ["docker", "compose", "exec", "-T", "api",
-                 "python", "scenarios.py", "--scenario", scenario,
-                 "--duration", str(args.duration)],
-                cwd=stand_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(scenario_cmd(args, scenario),
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
 
             deadline = started + args.duration + args.verdict_extra
             got_verdict = False
@@ -172,7 +199,7 @@ def main() -> int:
                     pass
                 time.sleep(10)
             proc.wait()
-            cleanup_chaos(stand_dir)
+            cleanup_chaos(args)
             ttv = round(time.time() - started)
             results.append({"scenario": scenario, "verdict": got_verdict,
                             "wall_s": ttv})
@@ -182,7 +209,7 @@ def main() -> int:
                 time.sleep(args.pause)
     except KeyboardInterrupt:
         print("прервано пользователем, собираю артефакты...")
-        cleanup_chaos(stand_dir)
+        cleanup_chaos(args)
     finally:
         agent.terminate()
         try:
@@ -196,15 +223,22 @@ def main() -> int:
     (run_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    for src, dst in [
-        (stand_dir / "data" / "ground_truth.jsonl", "ground_truth.jsonl"),
-        (stand_dir / "data" / "alerts.jsonl", "alerts.jsonl"),
-        (stand_dir / "data" / "agent_decisions.jsonl", "agent_decisions.jsonl"),
-        (REPO / "logs" / "incidents.jsonl", "incidents.jsonl"),
-        (REPO / "logs" / "llm_calls.jsonl", "llm_calls.jsonl"),
-    ]:
+    data_files = ("ground_truth.jsonl", "alerts.jsonl", "agent_decisions.jsonl")
+    if args.stand_ssh:  # артефакты стенда — по scp с ВМ
+        for name in data_files:
+            subprocess.run(
+                ["scp", f"{args.stand_ssh}:{stand_data_path(args, name)}",
+                 str(run_dir / name)],
+                capture_output=True)
+    else:
+        for name in data_files:
+            src = stand_dir / "data" / name
+            if src.exists():
+                shutil.copy(src, run_dir / name)
+    for name in ("incidents.jsonl", "llm_calls.jsonl"):
+        src = REPO / "logs" / name
         if src.exists():
-            shutil.copy(src, run_dir / dst)
+            shutil.copy(src, run_dir / name)
 
     got = sum(1 for r in results if r["verdict"])
     print(f"\nсерия завершена: {got}/{len(results)} вердиктов, артефакты в {run_dir}")
