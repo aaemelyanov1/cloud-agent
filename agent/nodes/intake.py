@@ -10,6 +10,8 @@ from agent.events import emit
 from agent.state import IncidentState
 
 PRE_WINDOW_S = 240  # телеметрию берём с запасом до первого алерта
+MAX_CASE_ALERTS = 20  # защита от фантомных досье: промпт должен влезать в контекст
+MAX_WINDOW_S = 3600   # окно телеметрии не шире часа
 
 
 def _parse_ts(value: str) -> float:
@@ -26,11 +28,14 @@ def intake(state: IncidentState) -> dict:
         key = (labels.get("alertname"), alert.get("startsAt"))
         unique.setdefault(key, alert)
     deduped = sorted(unique.values(), key=lambda a: a.get("startsAt") or "")
+    if len(deduped) > MAX_CASE_ALERTS:  # оставляем самые свежие
+        deduped = deduped[-MAX_CASE_ALERTS:]
 
     starts = [_parse_ts(a["startsAt"]) for a in deduped if a.get("startsAt")]
     now = time.time()
     window = {
-        "start": (min(starts) if starts else now) - PRE_WINDOW_S,
+        "start": max((min(starts) if starts else now) - PRE_WINDOW_S,
+                     now - MAX_WINDOW_S),
         "end": now,
         "first_alert": min(starts) if starts else now,
     }

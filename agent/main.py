@@ -46,11 +46,12 @@ class IncidentLoop:
 
     def poll_once(self) -> None:
         alerts = self.sink.get_alerts(self.settings.alerts_page_limit)
-        firing_now: dict[str, dict] = {}
+        latest: dict[str, dict] = {}  # (alertname|startsAt) -> последняя запись
         for alert in alerts:
+            labels = alert.get("labels") or {}
+            base = f"{labels.get('alertname')}|{alert.get('startsAt')}"
+            latest[base] = alert  # записи идут по времени — последняя побеждает
             key = alert_key(alert)
-            if alert.get("status") == "firing":
-                firing_now[key] = alert
             if key in self.seen:
                 continue
             self.seen.add(key)
@@ -59,7 +60,7 @@ class IncidentLoop:
             if not self.pending:
                 self.pending_since = time.time()
             self.pending.append(alert)
-            name = (alert.get("labels") or {}).get("alertname")
+            name = labels.get("alertname")
             logger.info("новый firing-алерт: %s (в деле: %d)", name, len(self.pending))
 
         if (self.pending and self.pending_since is not None
@@ -69,6 +70,11 @@ class IncidentLoop:
 
         # Алерты всё ещё firing спустя cooldown после вердикта — под непрерывно
         # горящим алертом мог начаться новый инцидент: расследуем заново.
+        # «Горящий» = ПОСЛЕДНЯЯ запись по (alertname, startsAt) имеет status
+        # firing; иначе старые firing-записи (давно resolved) собирались бы
+        # в гигантское фантомное досье.
+        firing_now = {k: a for k, a in latest.items()
+                      if a.get("status") == "firing"}
         if (not self.pending and firing_now
                 and self.last_verdict_at is not None
                 and time.time() - self.last_verdict_at
