@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     log_dir: str = "logs"
     log_level: str = "INFO"
 
+    # Веб-интерфейс (демо)
+    ui_enabled: bool = True
+    ui_port: int = 8080
+
     # RAG (клетка E2)
     rag_enabled: bool = False
     rag_qdrant_url: str = "http://localhost:6333"
