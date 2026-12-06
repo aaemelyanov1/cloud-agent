@@ -6,6 +6,7 @@
 import logging
 import time
 
+from agent.events import emit
 from agent.nodes.common import sink_client
 from agent.state import IncidentState
 
@@ -33,6 +34,11 @@ def routing(state: IncidentState) -> dict:
                     payload["incident_id"], payload["team"], payload["confidence"])
     except Exception as exc:
         logger.error("не удалось отправить вердикт: %s", exc)
+        emit("stage", incident_id=state.get("incident_id"), stage="routing",
+             status="finished", detail=f"ошибка доставки: {exc}")
         return {"verdict": payload, "errors": [f"routing: {exc}"]}
     payload["posted_at"] = time.time()
+    emit("verdict", incident_id=payload["incident_id"], team=payload["team"],
+         root_cause=payload["root_cause"], confidence=payload["confidence"],
+         evidence=payload["evidence"], actions=payload["actions"])
     return {"verdict": payload}

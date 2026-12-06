@@ -15,7 +15,9 @@ from pathlib import Path
 
 from agent.clients.sink import SinkClient
 from agent.config import get_settings
+from agent.events import emit, init_bus
 from agent.graph import build_graph
+from agent.web import start_web
 
 logger = logging.getLogger("agent.main")
 
@@ -85,17 +87,23 @@ class IncidentLoop:
         incident_id = uuid.uuid4().hex[:8]
         started = time.time()
         logger.info("инцидент %s: запуск графа по %d алертам", incident_id, len(alerts))
+        emit("incident_opened", incident_id=incident_id,
+             alerts=[(a.get("labels") or {}).get("alertname") for a in alerts])
         try:
             final = self.graph.invoke(
                 {"incident_id": incident_id, "alerts": alerts})
-        except Exception:
+        except Exception as exc:
             logger.exception("инцидент %s: граф упал", incident_id)
+            emit("incident_closed", incident_id=incident_id,
+                 elapsed_s=round(time.time() - started, 1), error=str(exc))
             return
         elapsed = time.time() - started
         verdict = final.get("verdict", {})
         logger.info("инцидент %s: вердикт за %.1fс: team=%s confidence=%s",
                     incident_id, elapsed, verdict.get("team"),
                     verdict.get("confidence"))
+        emit("incident_closed", incident_id=incident_id,
+             elapsed_s=round(elapsed, 1), errors=final.get("errors"))
         self._write_transcript(incident_id, started, elapsed, final)
 
     def _write_transcript(self, incident_id: str, started: float,
@@ -122,6 +130,9 @@ class IncidentLoop:
         logger.info("агент запущен: sink=%s, poll=%.0fс, окно сбора=%.0fс, RAG=%s",
                     self.settings.sink_url, self.settings.poll_interval_s,
                     self.settings.incident_collect_s, self.settings.rag_enabled)
+        init_bus()
+        if self.settings.ui_enabled:
+            start_web(self.settings)
         self.mark_baseline()
         self.last_verdict_at = time.time()  # старт — точка отсчёта cooldown
         while True:

@@ -9,6 +9,7 @@ import logging
 
 from langgraph.types import Send
 
+from agent.events import emit
 from agent.nodes.common import extract_json, llm_client
 from agent.prompts import TEAM_NAMES, specialist_prompt
 from agent.state import IncidentState, SpecialistOpinion
@@ -39,6 +40,8 @@ def dispatch_specialists(state: IncidentState) -> list[Send]:
 
 def run_specialist(state: dict) -> dict:
     team = state["specialist"]
+    iid = state.get("incident_id")
+    emit("specialist", incident_id=iid, specialist=team, status="started")
     opinion: SpecialistOpinion = {"specialist": team}
     try:
         result = llm_client().chat(
@@ -64,6 +67,9 @@ def run_specialist(state: dict) -> dict:
     except Exception as exc:
         logger.warning("specialist %s: %s", team, exc)
         opinion.update(error=str(exc), confidence=0.0)
+    emit("specialist", incident_id=iid, specialist=team, status="finished",
+         team=opinion.get("team"), confidence=opinion.get("confidence"),
+         root_cause=opinion.get("root_cause"), error=opinion.get("error"))
     return {"opinions": [opinion]}
 
 

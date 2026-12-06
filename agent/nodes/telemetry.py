@@ -6,6 +6,7 @@
 
 import logging
 
+from agent.events import emit
 from agent.nodes.common import llm_client, loki_client, prom_client
 from agent.prompts import CONTEXT_AGENT_SYSTEM, LOG_AGENT_SYSTEM
 from agent.state import IncidentState
@@ -37,6 +38,8 @@ def _violation(value: float, threshold: float, direction: str) -> bool:
 
 
 def log_agent(state: IncidentState) -> dict:
+    iid = state.get("incident_id")
+    emit("stage", incident_id=iid, stage="log_agent", status="started")
     window = state["window"]
     start_ns, end_ns = int(window["start"] * 1e9), int(window["end"] * 1e9)
     try:
@@ -51,6 +54,8 @@ def log_agent(state: IncidentState) -> dict:
             )
     except Exception as exc:  # телеметрия недоступна — не роняем пайплайн
         logger.warning("log_agent: Loki недоступен: %s", exc)
+        emit("stage", incident_id=iid, stage="log_agent", status="finished",
+             detail="Loki недоступен")
         return {"log_findings": "Логи недоступны (ошибка запроса к Loki).",
                 "log_samples": [], "errors": [f"log_agent: {exc}"]}
 
@@ -64,6 +69,8 @@ def log_agent(state: IncidentState) -> dict:
     ]
 
     if not samples:
+        emit("stage", incident_id=iid, stage="log_agent", status="finished",
+             detail="Ошибок в логах нет")
         return {"log_findings": "Ошибок в логах api/worker за окно инцидента нет.",
                 "log_samples": []}
 
@@ -75,10 +82,14 @@ def log_agent(state: IncidentState) -> dict:
         ],
         max_tokens=800,
     )
+    emit("stage", incident_id=iid, stage="log_agent", status="finished",
+         detail=result.content, extra={"log_samples": samples[:10]})
     return {"log_findings": result.content, "log_samples": samples}
 
 
 def context_agent(state: IncidentState) -> dict:
+    iid = state.get("incident_id")
+    emit("stage", incident_id=iid, stage="context_agent", status="started")
     window = state["window"]
     first_alert = window.get("first_alert", window["start"])
     rows = []
@@ -128,4 +139,6 @@ def context_agent(state: IncidentState) -> dict:
         ],
         max_tokens=800,
     )
+    emit("stage", incident_id=iid, stage="context_agent", status="finished",
+         detail=result.content, extra={"context_table": table})
     return {"context_findings": result.content, "context_table": table}

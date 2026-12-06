@@ -6,6 +6,7 @@
 import datetime
 import time
 
+from agent.events import emit
 from agent.state import IncidentState
 
 PRE_WINDOW_S = 240  # телеметрию берём с запасом до первого алерта
@@ -47,5 +48,7 @@ def intake(state: IncidentState) -> dict:
             line += f": {summary}"
         lines.append(line)
     passport = "\n".join(lines)
+    emit("stage", incident_id=state.get("incident_id"), stage="intake",
+         status="finished", detail=passport)
 
     return {"alerts": deduped, "window": window, "passport": passport}

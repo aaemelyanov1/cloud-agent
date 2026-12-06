@@ -2,6 +2,7 @@
 
 import logging
 
+from agent.events import emit
 from agent.nodes.common import extract_json, llm_client
 from agent.nodes.specialists import build_evidence_pack, opinions_as_text
 from agent.prompts import TEAM_NAMES, coordinator_prompt
@@ -11,6 +12,8 @@ logger = logging.getLogger(__name__)
 
 
 def coordinator(state: IncidentState) -> dict:
+    iid = state.get("incident_id")
+    emit("stage", incident_id=iid, stage="coordinator", status="started")
     user = (f"{build_evidence_pack(state)}\n\n"
             f"## Мнения специалистов (JSON)\n{opinions_as_text(state.get('opinions', []))}")
     try:
@@ -43,6 +46,8 @@ def coordinator(state: IncidentState) -> dict:
                 "evidence": [str(e) for e in parsed.get("evidence", [])][:10],
                 "actions": [str(a) for a in parsed.get("actions", [])][:10],
             }
+    emit("stage", incident_id=iid, stage="coordinator", status="finished",
+         detail=f"team={verdict['team']}, confidence={verdict['confidence']}")
     return {"verdict": verdict}
 
 
